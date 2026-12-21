@@ -23,7 +23,7 @@ const isTransientPuppeteerError = (error) => {
   return (
     message.includes("detached Frame") ||
     message.includes("Execution context was destroyed") ||
-    message.includes("Protocol error")
+    /protocol error|timed out|timeout|target closed/i.test(message)
   );
 };
 
@@ -68,14 +68,28 @@ const waitForReady = (timeoutMs = sendReadyTimeoutMs) => {
 };
 
 const ensureReady = async () => {
-  if (!client) await initialize();
+  if (!client && !reconnectTimer) void initialize();
   await waitForReady();
 };
 
 const enqueueSend = (task) => {
-  const queuedTask = sendQueue.then(task, task);
+  // Expire queued work before the caller's HTTP deadline. Never send it later.
+  const deadline = Date.now() + 20000;
+  let expired = false;
+  let timer;
+  const queuedTask = sendQueue.then(() => {
+    clearTimeout(timer);
+    if (expired || Date.now() >= deadline) throw createNotReadyError();
+    return task();
+  });
   sendQueue = queuedTask.catch(() => {});
-  return queuedTask;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      expired = true;
+      reject(createNotReadyError());
+    }, 20000);
+  });
+  return Promise.race([queuedTask, timeout]);
 };
 
 const clearReadyWatchdog = () => {
@@ -113,6 +127,10 @@ const createClient = () => {
         "--no-zygote",
       ],
     },
+  });
+
+  nextClient.on("message_ack", (message, ack) => {
+    if (message.fromMe) console.info("WhatsApp ACK", message.id.id, ack);
   });
 
   nextClient.on("qr", (qr) => {
@@ -189,6 +207,7 @@ const scheduleReconnect = (reason) => {
     client = null;
 
     if (staleClient) {
+      staleClient.removeAllListeners();
       try {
         await staleClient.destroy();
       } catch (error) {
@@ -219,19 +238,31 @@ const getState = async () => {
 
 const sendMessageNow = async (...args) => {
   await ensureReady();
-
+  const active = client;
+  if (!active || !ready) throw createNotReadyError();
+  const start = Date.now();
+  let timer;
   try {
-    return await client.sendMessage(...args);
+    const deadline = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error("WhatsApp send timed out")), 85000);
+    });
+    const result = await Promise.race([active.sendMessage(...args), deadline]);
+    if (!result?.id?.id || result.ack === -1) throw new Error("Missing WhatsApp confirmation");
+    console.info("WhatsApp accepted", result.id.id, result.ack);
+    return result;
   } catch (error) {
-    if (isTransientPuppeteerError(error)) {
+    // A failed browser call may have already sent the message.
+    if (isTransientPuppeteerError(error) && active === client) {
       ready = false;
-      console.warn("WhatsApp client transient browser error:", error.message);
       scheduleReconnect("transient_browser_error");
-      await waitForReady(45 * 1000);
-      return client.sendMessage(...args);
     }
-
+    if (!String(error.message).includes("No LID")) {
+      error.statusCode = /timed out|timeout/i.test(error.message) ? 504 : 502;
+    }
     throw error;
+  } finally {
+    clearTimeout(timer);
+    console.info("WhatsApp attempt", args[1]?.mimetype || "text", Date.now() - start, "ms");
   }
 };
 

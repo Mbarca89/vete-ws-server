@@ -1,3 +1,4 @@
+const sendError = require("./sendError");
 const client = require("../client/client")
 const { MessageMedia } = require('whatsapp-web.js');
 
@@ -13,7 +14,7 @@ const sendFileMessage = async (req, res) => {
     if (!allowedMimeTypes.includes(mimeType)) throw Error("Tipo de archivo no permitido");
 
     const base64 = file.replace(/^data:.*;base64,/, ""); // limpia dataURL
-    const media = new MessageMedia(mimeType, base64, "receta"); // sin 4º arg
+    const media = new MessageMedia(mimeType, base64, "receta." + mimeType.split("/")[1]);
 
     await client.sendMessage(
       `${number}@c.us`,
@@ -27,19 +28,7 @@ const sendFileMessage = async (req, res) => {
 
     return res.status(200).json({ message: "mensaje enviado" });
   } catch (error) {
-    // Workaround: si es el bug de serialize, respondé 200 igual
-    const msg = String(error?.message || error);
-    if (msg.includes("getMessageModel") && msg.includes("serialize")) {
-      console.warn("Warning interno de WhatsApp Web (serialize), pero el mensaje suele salir igual.");
-      return res.status(200).json({ message: "mensaje enviado (con warning interno)" });
-    }
-    console.error("sendFileMessage error:", error);
-    const statusCode = error.statusCode || 400;
-    const message = statusCode === 503
-      ? "WhatsApp web no esta conectado. Intente nuevamente en unos segundos."
-      : `Error al enviar el mensaje: ${error.message}`;
-
-    return res.status(statusCode).send(message);
+    return sendError(res, error);
   }
 };
 

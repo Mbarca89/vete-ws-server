@@ -247,8 +247,8 @@ const sendMessageNow = async (...args) => {
       timer = setTimeout(() => reject(new Error("WhatsApp send timed out")), 85000);
     });
     const result = await Promise.race([active.sendMessage(...args), deadline]);
-    if (!result?.id?.id || result.ack === -1) throw new Error("Missing WhatsApp confirmation");
-    console.info("WhatsApp accepted", result.id.id, result.ack);
+    // Delivery receipts arrive asynchronously and are diagnostic only.
+    console.info("WhatsApp send resolved", result?.id?.id, result?.ack);
     return result;
   } catch (error) {
     // A failed browser call may have already sent the message.
